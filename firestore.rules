@@ -1,0 +1,274 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Funciones auxiliares de autenticación y autorización por rol
+    // =========================================================================
+    function isAuth() {
+      return request.auth != null;
+    }
+
+    function userDocPath() {
+      return /databases/$(database)/documents/usuarios/$(request.auth.uid);
+    }
+
+    function hasProfile() {
+      return isAuth() && exists(userDocPath());
+    }
+
+    function currentUserData() {
+      return get(userDocPath()).data;
+    }
+
+    function isActiveUser() {
+      return hasProfile() && currentUserData().activo == true;
+    }
+
+    function hasRole(role) {
+      return isActiveUser() && currentUserData().rol == role;
+    }
+
+    function isAdmin() {
+      return hasRole('admin');
+    }
+
+    function isRecepcionista() {
+      return hasRole('recepcionista');
+    }
+
+    function isEntrenador() {
+      return hasRole('entrenador');
+    }
+
+    function isStaffGestion() {
+      return isAdmin() || isRecepcionista();
+    }
+
+    function isAssignedMember(miembroId) {
+      return miembroId is string
+        && exists(/databases/$(database)/documents/miembros/$(miembroId))
+        && get(/databases/$(database)/documents/miembros/$(miembroId)).data.entrenadorUid == request.auth.uid;
+    }
+
+    // Evita que por error se guarden contraseñas en Firestore
+    function hasNoPasswordField(data) {
+      return !('password' in data)
+        && !('contrasena' in data)
+        && !('contraseña' in data)
+        && !('clave' in data);
+    }
+
+    function isValidRole(role) {
+      return role in ['admin', 'recepcionista', 'entrenador'];
+    }
+
+    // =========================================================================
+    // Colección: usuarios (ID de documento = UID de Firebase Auth)
+    // =========================================================================
+    match /usuarios/{userId} {
+      // Cada usuario autenticado puede leer su propio perfil para validar rol y estado
+      allow read: if isAuth() && (request.auth.uid == userId || isAdmin());
+
+      allow create, update: if isAdmin()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.nombre is string
+        && request.resource.data.correo is string
+        && isValidRole(request.resource.data.rol)
+        && request.resource.data.activo is bool;
+
+      // Impide que el administrador elimine su propio documento de perfil
+      allow delete: if isAdmin() && request.auth.uid != userId;
+    }
+
+    // =========================================================================
+    // Colección: planes (catálogo administrado por Admin)
+    // =========================================================================
+    match /planes/{planId} {
+      allow read: if isActiveUser();
+
+      allow create, update: if isAdmin()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.nombre is string
+        && request.resource.data.duracionDias is number
+        && request.resource.data.duracionDias > 0
+        && request.resource.data.precio is number
+        && request.resource.data.precio >= 0
+        && request.resource.data.activo is bool;
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Colección: entrenadores (catálogo administrado por Admin)
+    // =========================================================================
+    match /entrenadores/{entrenadorId} {
+      allow read: if isActiveUser();
+
+      allow create, update: if isAdmin()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.nombre is string
+        && request.resource.data.activo is bool;
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Colección: miembros
+    // - Admin y Recepcionista: CRUD completo
+    // - Entrenador: solo lectura de sus miembros asignados (entrenadorUid == uid)
+    // =========================================================================
+    match /miembros/{miembroId} {
+      allow read: if isStaffGestion()
+        || (isEntrenador() && resource.data.entrenadorUid == request.auth.uid);
+
+      allow create, update: if isStaffGestion()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.documento is string
+        && request.resource.data.nombre is string
+        && request.resource.data.estado in ['activo', 'inactivo'];
+
+      allow delete: if isStaffGestion();
+    }
+
+    // =========================================================================
+    // Colección: membresias (Admin y Recepcionista)
+    // =========================================================================
+    match /membresias/{membresiaId} {
+      allow read: if isStaffGestion();
+
+      allow create, update: if isStaffGestion()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.planId is string
+        && request.resource.data.fechaInicio is string
+        && request.resource.data.fechaFin is string
+        && request.resource.data.precio is number
+        && request.resource.data.precio >= 0;
+
+      allow delete: if isStaffGestion();
+    }
+
+    // =========================================================================
+    // Colección: pagos (demostrativos — Admin y Recepcionista; borrado solo Admin)
+    // =========================================================================
+    match /pagos/{pagoId} {
+      allow read: if isStaffGestion();
+
+      allow create, update: if isStaffGestion()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.monto is number
+        && request.resource.data.monto > 0
+        && request.resource.data.metodo in ['Efectivo', 'Transferencia', 'Tarjeta (Demo)']
+        && request.resource.data.fecha is string;
+
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // Colección: asistencias (control manual — Admin y Recepcionista)
+    // =========================================================================
+    match /asistencias/{asistenciaId} {
+      allow read: if isStaffGestion();
+
+      allow create, update: if isStaffGestion()
+        && hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.fecha is string
+        && request.resource.data.hora is string;
+
+      allow delete: if isStaffGestion();
+    }
+
+    // =========================================================================
+    // Colección: rutinas
+    // - Admin: acceso total
+    // - Entrenador: CRUD únicamente para sus miembros asignados
+    // =========================================================================
+    match /rutinas/{rutinaId} {
+      allow read: if isAdmin()
+        || (isEntrenador() && resource.data.entrenadorUid == request.auth.uid);
+
+      allow create: if hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.titulo is string
+        && (
+          isAdmin()
+          || (
+            isEntrenador()
+            && request.resource.data.entrenadorUid == request.auth.uid
+            && isAssignedMember(request.resource.data.miembroId)
+          )
+        );
+
+      allow update: if hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.titulo is string
+        && (
+          isAdmin()
+          || (
+            isEntrenador()
+            && resource.data.entrenadorUid == request.auth.uid
+            && request.resource.data.entrenadorUid == request.auth.uid
+            && isAssignedMember(request.resource.data.miembroId)
+          )
+        );
+
+      allow delete: if isAdmin()
+        || (isEntrenador() && resource.data.entrenadorUid == request.auth.uid);
+    }
+
+    // =========================================================================
+    // Colección: mediciones
+    // - Admin: acceso total
+    // - Entrenador: CRUD únicamente para sus miembros asignados
+    // =========================================================================
+    match /mediciones/{medicionId} {
+      allow read: if isAdmin()
+        || (isEntrenador() && resource.data.entrenadorUid == request.auth.uid);
+
+      allow create: if hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.pesoKg is number
+        && request.resource.data.pesoKg > 0
+        && request.resource.data.alturaCm is number
+        && request.resource.data.alturaCm > 0
+        && (
+          isAdmin()
+          || (
+            isEntrenador()
+            && request.resource.data.entrenadorUid == request.auth.uid
+            && isAssignedMember(request.resource.data.miembroId)
+          )
+        );
+
+      allow update: if hasNoPasswordField(request.resource.data)
+        && request.resource.data.miembroId is string
+        && request.resource.data.pesoKg is number
+        && request.resource.data.pesoKg > 0
+        && request.resource.data.alturaCm is number
+        && request.resource.data.alturaCm > 0
+        && (
+          isAdmin()
+          || (
+            isEntrenador()
+            && resource.data.entrenadorUid == request.auth.uid
+            && request.resource.data.entrenadorUid == request.auth.uid
+            && isAssignedMember(request.resource.data.miembroId)
+          )
+        );
+
+      allow delete: if isAdmin()
+        || (isEntrenador() && resource.data.entrenadorUid == request.auth.uid);
+    }
+
+    // =========================================================================
+    // Denegar cualquier otra ruta por defecto
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

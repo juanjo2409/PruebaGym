@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Iniciar Sesión — Gestión de Gimnasio</title>
+    <link rel="stylesheet" href="./css/styles.css" />
+  </head>
+  <body class="centered-screen">
+    <main class="auth-card">
+      <div class="auth-brand">
+        <div class="auth-logo">GYM</div>
+        <h1>Gestión de Gimnasio</h1>
+        <p>Acceso administrativo y operativo — SENA ADSO</p>
+      </div>
+
+      <div id="config-warning" class="alert alert-warning hidden">
+        <strong>Firebase pendiente de configurar:</strong> reemplaza los valores de
+        <code>firebaseConfig</code> en <code>js/config/firebase.js</code> antes de iniciar sesión.
+      </div>
+
+      <div id="login-error" class="alert alert-danger hidden" role="alert"></div>
+
+      <form id="login-form" novalidate>
+        <div class="form-group">
+          <label for="correo">Correo electrónico</label>
+          <input
+            type="email"
+            id="correo"
+            name="correo"
+            class="form-control"
+            placeholder="usuario@gimnasio.com"
+            autocomplete="email"
+            required
+          />
+        </div>
+
+        <div class="form-group">
+          <label for="password">Contraseña</label>
+          <input
+            type="password"
+            id="password"
+            name="password"
+            class="form-control"
+            placeholder="••••••••"
+            autocomplete="current-password"
+            required
+          />
+        </div>
+
+        <button type="submit" id="btn-login" class="btn btn-primary btn-block">
+          Ingresar al sistema
+        </button>
+      </form>
+
+      <footer class="auth-footer">
+        Autenticación segura con Firebase Auth · Control de acceso por rol
+      </footer>
+    </main>
+
+    <script type="module">
+      import { isFirebaseConfigured } from "./js/config/firebase.js";
+      import { iniciarSesion } from "./js/services/authService.js";
+      import { redirectIfAuthenticated } from "./js/ui/guard.js";
+
+      const form = document.getElementById("login-form");
+      const errorBox = document.getElementById("login-error");
+      const configWarning = document.getElementById("config-warning");
+      const submitBtn = document.getElementById("btn-login");
+
+      if (!isFirebaseConfigured()) {
+        configWarning.classList.remove("hidden");
+      } else {
+        redirectIfAuthenticated();
+      }
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        errorBox.classList.add("hidden");
+
+        const correo = form.correo.value;
+        const password = form.password.value;
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Verificando...";
+
+        try {
+          await iniciarSesion(correo, password);
+          window.location.replace("./dashboard.html");
+        } catch (error) {
+          errorBox.textContent = error?.message || "No fue posible iniciar sesión.";
+          errorBox.classList.remove("hidden");
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Ingresar al sistema";
+        }
+      });
+    </script>
+  </body>
+</html>
